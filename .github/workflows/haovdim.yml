@@ -57,6 +57,7 @@ jobs:
           path: HaOvdimBeKesher.apk
 
   ios:
+    needs: publish
     runs-on: macos-latest
     defaults:
       run:
@@ -83,9 +84,13 @@ jobs:
         with:
           name: HaOvdimBeKesher-ios
           path: HaOvdimBeKesher-unsigned.ipa
+      - name: Add iOS file to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload haovdim-latest "$GITHUB_WORKSPACE/HaOvdimBeKesher-unsigned.ipa" --clobber --repo "${{ github.repository }}"
 
   publish:
-    needs: [server-tests, android, ios]
+    needs: [server-tests, android]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -98,7 +103,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete haovdim-latest --yes --cleanup-tag || true
-          gh release create haovdim-latest out/HaOvdimBeKesher.apk out/HaOvdimBeKesher-unsigned.ipa \
+          gh release create haovdim-latest out/HaOvdimBeKesher.apk \
             --target "${{ github.sha }}" --prerelease \
             --title "העובדים בקשר – גרסה ${{ github.run_number }}" \
-            --notes "HaOvdimBeKesher.apk – להתקנה באנדרואיד. HaOvdimBeKesher-unsigned.ipa – לאייפון, דורש חתימה (ראו README)."
+            --notes "HaOvdimBeKesher.apk – להתקנה באנדרואיד. קובץ האייפון (HaOvdimBeKesher-unsigned.ipa) יתווסף כאן כשבניית האייפון תסתיים; הוא דורש חתימה (ראו README)."
