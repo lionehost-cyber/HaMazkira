@@ -94,6 +94,26 @@ CREATE TABLE IF NOT EXISTS user_settings (
   mute_until INTEGER NOT NULL DEFAULT 0
 );
 
+-- אפליקציות טלפון (אנדרואיד / אייפון) מושכות התראות מכאן
+CREATE TABLE IF NOT EXISTS native_tokens (
+  token_hash TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  platform TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  last_seen INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS notif_feed (
+  id INTEGER PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  body TEXT NOT NULL,
+  url TEXT NOT NULL,
+  tag TEXT,
+  important INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_feed_user ON notif_feed(user_id, id);
+
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 `);
 

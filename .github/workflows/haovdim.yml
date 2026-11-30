@@ -1,0 +1,104 @@
+name: HaOvdim BeKesher – Android + iOS
+
+on:
+  push:
+    paths:
+      - 'haovdim-bekesher/**'
+      - '.github/workflows/haovdim.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  server-tests:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: haovdim-bekesher
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - run: npm ci
+      - run: npm test
+
+  android:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: haovdim-bekesher/android
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Build APK
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+            export ANDROID_KEYSTORE_FILE="$RUNNER_TEMP/release.keystore"
+          fi
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon --stacktrace \
+            -PserverUrl="${{ vars.SERVER_URL }}" -PbuildNumber="${{ github.run_number }}"
+          cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/HaOvdimBeKesher.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HaOvdimBeKesher-android
+          path: HaOvdimBeKesher.apk
+
+  ios:
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: haovdim-bekesher/ios
+    steps:
+      - uses: actions/checkout@v5
+      - name: Generate Xcode project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+      - name: Build (unsigned)
+        run: |
+          xcodebuild -project HaOvdimBeKesher.xcodeproj -target HaOvdimBeKesher \
+            -configuration Release -sdk iphoneos \
+            SYMROOT="$PWD/build" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
+            HB_SERVER_URL="${{ vars.SERVER_URL }}" \
+            build
+          mkdir -p Payload
+          cp -R build/Release-iphoneos/HaOvdimBeKesher.app Payload/
+          zip -qry "$GITHUB_WORKSPACE/HaOvdimBeKesher-unsigned.ipa" Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HaOvdimBeKesher-ios
+          path: HaOvdimBeKesher-unsigned.ipa
+
+  publish:
+    needs: [server-tests, android, ios]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: Publish download links
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete haovdim-latest --yes --cleanup-tag || true
+          gh release create haovdim-latest out/HaOvdimBeKesher.apk out/HaOvdimBeKesher-unsigned.ipa \
+            --target "${{ github.sha }}" --prerelease \
+            --title "העובדים בקשר – גרסה ${{ github.run_number }}" \
+            --notes "HaOvdimBeKesher.apk – להתקנה באנדרואיד. HaOvdimBeKesher-unsigned.ipa – לאייפון, דורש חתימה (ראו README)."

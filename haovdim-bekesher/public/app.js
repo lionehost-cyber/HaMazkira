@@ -99,6 +99,32 @@ const store = {
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* מצב פרטי */ } },
 };
 
+// ================= אפליקציית טלפון (אנדרואיד / אייפון) =================
+const NATIVE = window.AndroidApp ? 'android' : (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.hbNative ? 'ios' : null);
+const native = {
+  send(msg) {
+    if (NATIVE === 'ios') window.webkit.messageHandlers.hbNative.postMessage(msg);
+    else if (NATIVE === 'android') {
+      const a = window.AndroidApp;
+      if (msg.type === 'feed') a.setFeed(msg.token, String(msg.lastId));
+      else if (msg.type === 'clearFeed') a.clearFeed();
+      else if (msg.type === 'changeServer') a.changeServer();
+      else if (msg.type === 'requestNotifications') a.requestNotifications();
+      else if (msg.type === 'openSettings') a.openNotificationSettings();
+    }
+  },
+  prevToken() { try { return NATIVE === 'android' ? window.AndroidApp.feedToken() : (window.__hbFeedToken || ''); } catch { return ''; } },
+  notificationsOn() { try { return NATIVE === 'android' ? window.AndroidApp.notificationsEnabled() : null; } catch { return null; } },
+};
+async function registerNative() {
+  if (!NATIVE) return;
+  try {
+    const r = await api('POST', '/api/native/register', { platform: NATIVE, previous: native.prevToken() });
+    native.send({ type: 'feed', token: r.token, lastId: r.lastId });
+  } catch { /* ננסה שוב בפתיחה הבאה */ }
+}
+window.hbNavigate = (hash) => { location.hash = hash || ''; };
+
 // ================= מצב =================
 const state = {
   me: null, vapidKey: null, users: [], dmList: [], announcements: [], settings: null,
@@ -162,6 +188,7 @@ function renderChangePassword(forced) {
 
 async function logout() {
   try { await unsubscribePush(); } catch { /* לא קריטי */ }
+  if (NATIVE) { await api('POST', '/api/native/unregister', { token: native.prevToken() }).catch(() => {}); native.send({ type: 'clearFeed' }); }
   await api('POST', '/api/logout').catch(() => {});
   state.me = null; closeModal(); location.hash = ''; renderLogin();
 }
@@ -178,7 +205,7 @@ async function boot() {
   connectSocket();
   renderShell();
   route();
-  syncPushSubscription();
+  if (NATIVE) registerNative(); else syncPushSubscription();
 }
 
 function connectSocket() {
@@ -727,13 +754,13 @@ async function subscribePush() {
 }
 async function unsubscribePush() {
   store.set('pushOn', false);
-  if (!pushSupported()) return;
+  if (NATIVE || !pushSupported()) return;
   const reg = await navigator.serviceWorker.getRegistration();
   const sub = reg && (await reg.pushManager.getSubscription());
   if (sub) { await api('POST', '/api/push/unsubscribe', { endpoint: sub.endpoint }).catch(() => {}); await sub.unsubscribe(); }
 }
 async function pushActive() {
-  if (!pushSupported() || Notification.permission !== 'granted') return false;
+  if (NATIVE || !pushSupported() || Notification.permission !== 'granted') return false;
   const reg = await navigator.serviceWorker.getRegistration();
   return !!(reg && (await reg.pushManager.getSubscription()));
 }
@@ -781,7 +808,19 @@ async function renderSettings() {
       h('div', { class: 'row' }, h('div', { class: 'avatar' }, initials(state.me.displayName)),
         h('div', {}, h('b', {}, state.me.displayName), h('div', { class: 'meta' }, `${state.me.username} · ${ROLE_NAMES[state.me.role]}${state.me.department ? ' · ' + state.me.department : ''}`)))),
     h('div', { class: 'section-title' }, 'התראות קופצות'),
-    h('div', { class: 'card' },
+    NATIVE ? h('div', { class: 'card' },
+      h('p', { class: 'meta', style: 'margin-top:0' }, native.notificationsOn() === false
+        ? '⚠️ ההתראות של האפליקציה כבויות בהגדרות הטלפון.'
+        : 'ההתראות מגיעות לאפליקציה בטלפון. אם הן לא מגיעות, בדקו שהן מאושרות בהגדרות הטלפון.'),
+      h('div', { class: 'row' },
+        h('button', { class: 'btn primary', onclick: () => native.send({ type: 'requestNotifications' }) }, 'אישור התראות'),
+        h('button', { class: 'btn', onclick: () => native.send({ type: 'openSettings' }) }, 'הגדרות התראות בטלפון')),
+      h('div', { style: 'margin-top:12px' },
+        toggle('announcements', 'הודעות הנהלה'),
+        toggle('events', 'אירועים חשובים ותזכורות מלוח השנה'),
+        toggle('dm', 'הודעות פרטיות אליי'),
+        toggle('chat', 'כל הודעה בצ׳אט הכללי', 'עלול להיות רועש'),
+        toggle('importantBypassMute', 'הודעות חשובות יגיעו גם בזמן השתקה'))) : h('div', { class: 'card' },
       h('p', { class: 'meta', style: 'margin-top:0' }, on ? '✅ ההתראות פעילות במכשיר הזה.' : 'ההתראות כבויות במכשיר הזה. יש להפעיל אותן בכל מכשיר בנפרד.'),
       isIos && !standalone ? h('p', { class: 'meta' }, 'באייפון: לחצו על כפתור השיתוף ⬆️ ובחרו "הוספה למסך הבית", פתחו את האפליקציה משם ואז הפעילו התראות.') : null,
       pushBtn,
@@ -803,7 +842,8 @@ async function renderSettings() {
     h('div', { class: 'section-title' }, 'חשבון'),
     h('div', { class: 'card row' },
       h('button', { class: 'btn', onclick: () => renderChangePassword(false) }, 'החלפת סיסמה'),
-      h('button', { class: 'btn danger', onclick: logout }, 'יציאה')),
+      h('button', { class: 'btn danger', onclick: logout }, 'יציאה'),
+      NATIVE ? h('button', { class: 'btn', onclick: () => native.send({ type: 'changeServer' }) }, 'שינוי כתובת השרת') : null),
     h('div', { class: 'section-title' }, 'פרטיות וכללי שימוש'),
     h('div', { class: 'card meta' },
       h('p', { style: 'margin-top:0' }, '• הודעות פרטיות גלויות רק לשני המשתתפים בשיחה.'),

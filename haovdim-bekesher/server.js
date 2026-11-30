@@ -204,24 +204,71 @@ app.post('/api/push/unsubscribe', auth, (req, res) => {
  */
 async function notify(userIds, category, payload, { important = false, exceptId = null } = {}) {
   const col = { announcements: 'notify_announcements', events: 'notify_events', dm: 'notify_dm', chat: 'notify_chat' }[category];
-  let rows = db.prepare(`
-    SELECT p.*, COALESCE(s.${col}, ${category === 'chat' ? 0 : 1}) AS wants,
-           COALESCE(s.mute_until, 0) AS mute_until, COALESCE(s.important_bypass_mute, 1) AS bypass
-    FROM push_subs p JOIN users u ON u.id = p.user_id AND u.active = 1
-    LEFT JOIN user_settings s ON s.user_id = p.user_id`).all();
+  // מי אמור לקבל את ההתראה, לפי ההגדרות וההשתקה של כל עובד
   const set = userIds ? new Set(userIds) : null;
-  rows = rows.filter((r) => {
-    if (r.user_id === exceptId || (set && !set.has(r.user_id)) || !r.wants) return false;
-    const muted = r.mute_until > now();
-    return !muted || (important && r.bypass);
-  });
+  const targets = db.prepare(`
+    SELECT u.id, COALESCE(s.${col}, ${category === 'chat' ? 0 : 1}) AS wants,
+           COALESCE(s.mute_until, 0) AS mute_until, COALESCE(s.important_bypass_mute, 1) AS bypass
+    FROM users u LEFT JOIN user_settings s ON s.user_id = u.id WHERE u.active = 1`).all()
+    .filter((r) => r.id !== exceptId && (!set || set.has(r.id)) && r.wants && (r.mute_until <= now() || (important && r.bypass)))
+    .map((r) => r.id);
+  if (!targets.length) return;
+  const targetSet = new Set(targets);
+
+  // 1. אפליקציות טלפון: רשומה בתור ההתראות של כל עובד שמחובר מאפליקציה
+  const nativeUsers = new Set(db.prepare('SELECT DISTINCT user_id FROM native_tokens').all().map((r) => r.user_id));
+  const ins = db.prepare('INSERT INTO notif_feed (user_id, title, body, url, tag, important, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)');
+  for (const id of targets) {
+    if (nativeUsers.has(id)) ins.run(id, payload.title || '', payload.body || '', payload.url || '/', payload.tag || null, bool(payload.important), now());
+  }
+
+  // 2. דפדפן / אפליקציה ממסך הבית: Web Push
+  const subs = db.prepare('SELECT * FROM push_subs').all().filter((r) => targetSet.has(r.user_id));
   const body = JSON.stringify(payload);
-  await Promise.all(rows.map((r) =>
+  await Promise.all(subs.map((r) =>
     webpush.sendNotification({ endpoint: r.endpoint, keys: { p256dh: r.p256dh, auth: r.auth } }, body, { TTL: 3600 * 12 })
       .catch((err) => {
         if (err.statusCode === 404 || err.statusCode === 410) db.prepare('DELETE FROM push_subs WHERE endpoint = ?').run(r.endpoint);
       })));
 }
+
+// ---------- אפליקציות טלפון ----------
+const NATIVE_PLATFORMS = ['android', 'ios'];
+app.post('/api/native/register', auth, (req, res) => {
+  const platform = NATIVE_PLATFORMS.includes(req.body.platform) ? req.body.platform : null;
+  if (!platform) return res.status(400).json({ error: 'פלטפורמה לא מוכרת' });
+  const prev = str(req.body.previous, 200);
+  if (prev) db.prepare('DELETE FROM native_tokens WHERE token_hash = ? AND user_id = ?').run(sha(prev), req.user.id);
+  const token = crypto.randomBytes(32).toString('base64url');
+  db.prepare('INSERT INTO native_tokens (token_hash, user_id, platform, created_at, last_seen) VALUES (?, ?, ?, ?, ?)')
+    .run(sha(token), req.user.id, platform, now(), now());
+  const lastId = db.prepare('SELECT COALESCE(MAX(id), 0) AS id FROM notif_feed WHERE user_id = ?').get(req.user.id).id;
+  res.json({ token, lastId });
+});
+app.post('/api/native/unregister', (req, res) => {
+  const token = str(req.body.token, 200);
+  if (token) db.prepare('DELETE FROM native_tokens WHERE token_hash = ?').run(sha(token));
+  res.json({ ok: true });
+});
+// האפליקציה בטלפון שואלת מדי פעם: "יש התראות חדשות?" (מזוהה בטוקן, לא בעוגייה)
+app.get('/api/native/feed', (req, res) => {
+  const m = /^Bearer (.+)$/.exec(req.get('Authorization') || '');
+  const row = m && db.prepare(`SELECT t.user_id FROM native_tokens t JOIN users u ON u.id = t.user_id AND u.active = 1
+                               WHERE t.token_hash = ?`).get(sha(m[1]));
+  if (!row) return res.status(401).json({ error: 'נדרשת התחברות' });
+  db.prepare('UPDATE native_tokens SET last_seen = ? WHERE token_hash = ?').run(now(), sha(m[1]));
+  const after = intOrNull(req.query.after) || 0;
+  const items = db.prepare('SELECT * FROM notif_feed WHERE user_id = ? AND id > ? ORDER BY id LIMIT 30').all(row.user_id, after)
+    .map((r) => ({ id: r.id, title: r.title, body: r.body, url: r.url, tag: r.tag, important: !!r.important, createdAt: r.created_at }));
+  const lastId = items.length ? items[items.length - 1].id : after;
+  res.json({ items, lastId });
+});
+// ניקוי: התראות בנות יותר מ-3 ימים, ומכשירים שלא נראו חודש
+setInterval(() => {
+  db.prepare('DELETE FROM notif_feed WHERE created_at < ?').run(now() - 3 * 864e5);
+  db.prepare('DELETE FROM native_tokens WHERE last_seen < ?').run(now() - 30 * 864e5);
+}, 3600 * 1000).unref();
+
 const short = (s, n = 120) => (s.length > n ? s.slice(0, n - 1) + '…' : s);
 
 // ---------- ספריית עובדים ----------
@@ -480,6 +527,7 @@ function adminCount() {
 function kickUser(id) {
   db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
   db.prepare('DELETE FROM push_subs WHERE user_id = ?').run(id);
+  db.prepare('DELETE FROM native_tokens WHERE user_id = ?').run(id);
   io.in(`user:${id}`).disconnectSockets(true);
 }
 

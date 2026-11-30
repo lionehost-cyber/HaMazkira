@@ -56,11 +56,22 @@ function client(base) {
   assert.strictEqual(chat.length, 1);
   assert.strictEqual((await rina('DELETE', `/api/chat/${chat[0].id}`)).status, 403, 'לא מוחקים הודעה של אחר');
 
+  // אפליקציית טלפון: רישום ותור התראות
+  r = await yossi('POST', '/api/native/register', { platform: 'android' });
+  assert.ok(r.data.token);
+  const feedToken = r.data.token;
+  const feed = async (after) => (await (await fetch(`${base}/api/native/feed?after=${after}`, { headers: { Authorization: 'Bearer ' + feedToken } })).json());
+  assert.strictEqual((await fetch(`${base}/api/native/feed?after=0`, { headers: { Authorization: 'Bearer nope' } })).status, 401);
+
   // הודעה פרטית – רק למשתתפים
   r = await dana('POST', `/api/dm/${y.user.id}`, { body: 'סוד בין שנינו' });
   assert.strictEqual(r.status, 200);
   assert.strictEqual((await yossi('GET', `/api/dm/${d.user.id}`)).data.messages.length, 1);
   assert.strictEqual((await yossi('GET', '/api/dm')).data[0].unread, 1);
+  let f = await feed(0);
+  assert.strictEqual(f.items.length, 1, 'הודעה פרטית הגיעה לתור של יוסי');
+  assert.ok(f.items[0].title.includes('דנה כהן'));
+  assert.strictEqual((await feed(f.lastId)).items.length, 0);
   assert.strictEqual((await rina('GET', `/api/dm/${d.user.id}`)).data.messages.length, 0, 'רינה לא רואה את השיחה של דנה ויוסי');
   assert.strictEqual((await rina('GET', '/api/dm')).data.length, 0);
   assert.strictEqual((await rina('GET', '/api/search?q=סוד')).data.dm.length, 0, 'חיפוש לא חושף הודעות פרטיות של אחרים');
@@ -95,9 +106,11 @@ function client(base) {
   assert.strictEqual((await rina('POST', '/api/login', { username: 'rina', password: n.tempPassword })).status, 401);
   const me = (await admin('GET', '/api/me')).data.user;
   assert.strictEqual((await admin('PUT', `/api/admin/users/${me.id}`, { role: 'employee' })).status, 400, 'חייב להישאר מנהל');
+  assert.strictEqual((await fetch(`${base}/api/native/feed?after=0`, { headers: { Authorization: 'Bearer ' + feedToken } })).status, 200);
   r = await admin('POST', `/api/admin/users/${y.user.id}/reset-password`);
   assert.ok(r.data.tempPassword);
   assert.strictEqual((await yossi('GET', '/api/chat')).status, 401, 'איפוס סיסמה מנתק');
+  assert.strictEqual((await fetch(`${base}/api/native/feed?after=0`, { headers: { Authorization: 'Bearer ' + feedToken } })).status, 401, 'גם האפליקציה בטלפון מנותקת');
 
   console.log('✔ כל הבדיקות עברו');
   server.close();
