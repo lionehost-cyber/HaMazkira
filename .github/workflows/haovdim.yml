@@ -102,8 +102,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release delete haovdim-latest --yes --cleanup-tag || true
-          gh release create haovdim-latest out/HaOvdimBeKesher.apk \
-            --target "${{ github.sha }}" --prerelease \
-            --title "העובדים בקשר – גרסה ${{ github.run_number }}" \
-            --notes "HaOvdimBeKesher.apk – להתקנה באנדרואיד. קובץ האייפון (HaOvdimBeKesher-unsigned.ipa) יתווסף כאן כשבניית האייפון תסתיים; הוא דורש חתימה (ראו README)."
+          # מעדכנים רק את הקובץ שנבנה, כדי שקובץ האייפון הקודם יישאר זמין
+          if gh release view haovdim-latest >/dev/null 2>&1; then
+            gh release upload haovdim-latest out/HaOvdimBeKesher.apk --clobber
+            gh release edit haovdim-latest --title "העובדים בקשר – גרסה ${{ github.run_number }}"
+          else
+            gh release create haovdim-latest out/HaOvdimBeKesher.apk \
+              --target "${{ github.sha }}" --prerelease \
+              --title "העובדים בקשר – גרסה ${{ github.run_number }}" \
+              --notes "HaOvdimBeKesher.apk – להתקנה באנדרואיד. HaOvdimBeKesher-unsigned.ipa – לאייפון, דורש חתימה (ראו README)."
+          fi
